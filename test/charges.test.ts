@@ -22,13 +22,19 @@ const OTHER_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const cents = (n: number) => (BigInt(n) * BASE_UNITS_PER_CENT).toString();
 
 interface TokenBalanceInput {
+  // The place of the token account in accountKeys. Its place in the list when left out.
+  accountIndex?: number;
   owner?: string;
   amount: string;
   mint?: string;
 }
 
 interface TxInput {
+  // Accounts that did not sign, after the signers in accountKeys.
+  accounts?: string[];
   err?: unknown;
+  // The instructions that programs ran inside the transaction.
+  inner?: object[];
   pre?: TokenBalanceInput[];
   post?: TokenBalanceInput[];
   memo?: string;
@@ -39,8 +45,8 @@ interface TxInput {
 // The slice of a jsonParsed getTransaction result confirmCharge reads, shaped
 // like the real RPC response.
 function paymentTx(input: TxInput = {}): object {
-  const toBalance = (balance: TokenBalanceInput, accountIndex: number) => ({
-    accountIndex,
+  const toBalance = (balance: TokenBalanceInput, place: number) => ({
+    accountIndex: balance.accountIndex ?? place,
     mint: balance.mint ?? HSUSD_MINT,
     ...(balance.owner ? { owner: balance.owner } : {}),
     uiTokenAmount: { amount: balance.amount, decimals: 9 },
@@ -63,16 +69,25 @@ function paymentTx(input: TxInput = {}): object {
             err: input.err ?? null,
             preTokenBalances: pre.map(toBalance),
             postTokenBalances: post.map(toBalance),
+            ...(input.inner ? { innerInstructions: [{ index: 0, instructions: input.inner }] } : {}),
           },
     transaction: {
       signatures: [SIGNATURE],
       message: {
-        accountKeys: (input.signers ?? []).map((pubkey) => ({
-          pubkey,
-          signer: true,
-          source: 'transaction',
-          writable: true,
-        })),
+        accountKeys: [
+          ...(input.signers ?? []).map((pubkey) => ({
+            pubkey,
+            signer: true,
+            source: 'transaction',
+            writable: true,
+          })),
+          ...(input.accounts ?? []).map((pubkey) => ({
+            pubkey,
+            signer: false,
+            source: 'transaction',
+            writable: true,
+          })),
+        ],
         instructions: [
           {
             program: 'spl-token',
@@ -422,6 +437,164 @@ describe('confirmCharge', () => {
       ]);
 
       await expect(confirmCharge(SIGNATURE)).rejects.toMatchObject({ code: 'not_a_payment' });
+    });
+
+    // A person who never held the asset has no token account for it. Coinflow
+    // opens one for the length of the transaction and closes it again, so the
+    // balances list the vault and the payee only. The instructions are those of
+    // a real charge of this kind, with other addresses.
+    describe('a person who held no account before', () => {
+      const TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+      const PAYEE_ACCOUNT = 'PayeeTokenAccount11111111111111111111111111';
+      const TEMPORARY_ACCOUNT = 'TemporaryAccount111111111111111111111111111';
+      const SECOND_TEMPORARY_ACCOUNT = 'SecondTemporaryAccount111111111111111111111';
+
+      const transfer = (
+        source: string,
+        destination: string,
+        authority: string,
+        amountCents: number,
+      ) => ({
+        program: 'spl-token',
+        programId: TOKEN_PROGRAM_ID,
+        parsed: {
+          type: 'transfer',
+          info: { amount: cents(amountCents), authority, destination, source },
+        },
+      });
+      const opened = (account: string, wallet: string) => ({
+        program: 'spl-associated-token-account',
+        programId: 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+        parsed: {
+          type: 'create',
+          info: { account, mint: HSUSD_MINT, source: COINFLOW_FEE_PAYER, wallet },
+        },
+      });
+      const closed = (account: string) => ({
+        program: 'spl-token',
+        programId: TOKEN_PROGRAM_ID,
+        parsed: {
+          type: 'closeAccount',
+          info: { account, destination: COINFLOW_FEE_PAYER, owner: COINFLOW_FEE_PAYER },
+        },
+      });
+
+      // The vault pays 500 and the payee gets 500. Only they are in the balances.
+      const charge = (inner: object[], signers = [COINFLOW_FEE_PAYER, PAYER]) => {
+        const accounts = [CREDITS_VAULT, PAYEE_ACCOUNT, TEMPORARY_ACCOUNT, SECOND_TEMPORARY_ACCOUNT];
+        const placeOf = (account: string) => signers.length + accounts.indexOf(account);
+        return paymentTx({
+          accounts,
+          inner,
+          pre: [
+            { owner: CREDITS_VAULT, amount: cents(90_000), accountIndex: placeOf(CREDITS_VAULT) },
+            { owner: PAYEE, amount: '0', accountIndex: placeOf(PAYEE_ACCOUNT) },
+          ],
+          post: [
+            { owner: CREDITS_VAULT, amount: cents(89_500), accountIndex: placeOf(CREDITS_VAULT) },
+            { owner: PAYEE, amount: cents(500), accountIndex: placeOf(PAYEE_ACCOUNT) },
+          ],
+          signers,
+        });
+      };
+      const whole = [
+        opened(TEMPORARY_ACCOUNT, PAYER),
+        transfer(CREDITS_VAULT, TEMPORARY_ACCOUNT, CREDITS_VAULT, 500),
+        transfer(TEMPORARY_ACCOUNT, PAYEE_ACCOUNT, PAYER, 500),
+        closed(TEMPORARY_ACCOUNT),
+      ];
+
+      it('names the person who signed the transfer into the payee account', async () => {
+        await serve([rpcResult(charge(whole))]);
+
+        const payment = await confirmCharge(SIGNATURE);
+
+        expect(payment.payer).toBe(PAYER);
+        expect(payment.payee).toBe(PAYEE);
+        expect(payment.amountCents).toBe(500);
+      });
+
+      it('reads a transferChecked into the payee account the same way', async () => {
+        const checked = {
+          program: 'spl-token',
+          programId: TOKEN_PROGRAM_ID,
+          parsed: {
+            type: 'transferChecked',
+            info: {
+              authority: PAYER,
+              destination: PAYEE_ACCOUNT,
+              mint: HSUSD_MINT,
+              source: TEMPORARY_ACCOUNT,
+              tokenAmount: { amount: cents(500), decimals: 9 },
+            },
+          },
+        };
+        await serve([
+          rpcResult(
+            charge([
+              opened(TEMPORARY_ACCOUNT, PAYER),
+              transfer(CREDITS_VAULT, TEMPORARY_ACCOUNT, CREDITS_VAULT, 500),
+              checked,
+              closed(TEMPORARY_ACCOUNT),
+            ]),
+          ),
+        ]);
+
+        const payment = await confirmCharge(SIGNATURE);
+
+        expect(payment.payer).toBe(PAYER);
+      });
+
+      it('refuses the charge when the person did not sign', async () => {
+        await serve([rpcResult(charge(whole, [COINFLOW_FEE_PAYER]))]);
+
+        await expect(confirmCharge(SIGNATURE)).rejects.toMatchObject({ code: 'not_a_payment' });
+      });
+
+      it('refuses the charge when two wallets sent into the payee account', async () => {
+        await serve([
+          rpcResult(
+            charge(
+              [
+                opened(TEMPORARY_ACCOUNT, PAYER),
+                opened(SECOND_TEMPORARY_ACCOUNT, BYSTANDER),
+                transfer(CREDITS_VAULT, TEMPORARY_ACCOUNT, CREDITS_VAULT, 300),
+                transfer(CREDITS_VAULT, SECOND_TEMPORARY_ACCOUNT, CREDITS_VAULT, 200),
+                transfer(TEMPORARY_ACCOUNT, PAYEE_ACCOUNT, PAYER, 300),
+                transfer(SECOND_TEMPORARY_ACCOUNT, PAYEE_ACCOUNT, BYSTANDER, 200),
+                closed(TEMPORARY_ACCOUNT),
+                closed(SECOND_TEMPORARY_ACCOUNT),
+              ],
+              [COINFLOW_FEE_PAYER, PAYER, BYSTANDER],
+            ),
+          ),
+        ]);
+
+        await expect(confirmCharge(SIGNATURE)).rejects.toMatchObject({ code: 'not_a_payment' });
+      });
+
+      it('refuses the charge when the signed transfer is a part of what the payee got', async () => {
+        await serve([
+          rpcResult(
+            charge([
+              opened(TEMPORARY_ACCOUNT, PAYER),
+              transfer(CREDITS_VAULT, TEMPORARY_ACCOUNT, CREDITS_VAULT, 300),
+              transfer(TEMPORARY_ACCOUNT, PAYEE_ACCOUNT, PAYER, 300),
+              closed(TEMPORARY_ACCOUNT),
+            ]),
+          ),
+        ]);
+
+        await expect(confirmCharge(SIGNATURE)).rejects.toMatchObject({ code: 'not_a_payment' });
+      });
+
+      it('never names the vault when the vault paid the payee account itself', async () => {
+        await serve([
+          rpcResult(charge([transfer(CREDITS_VAULT, PAYEE_ACCOUNT, CREDITS_VAULT, 500)])),
+        ]);
+
+        await expect(confirmCharge(SIGNATURE)).rejects.toMatchObject({ code: 'not_a_payment' });
+      });
     });
   });
 

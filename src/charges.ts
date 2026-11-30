@@ -114,6 +114,7 @@ export interface ConfirmChargeOptions {
 
 // The slice of the jsonParsed getTransaction response this module reads.
 interface RpcTokenBalance {
+  accountIndex?: number;
   mint: string;
   owner?: string;
   uiTokenAmount: { amount: string };
@@ -227,18 +228,100 @@ function extractMemo(parsed: RpcTransaction): string | null {
   return null;
 }
 
+const SPL_TOKEN_PROGRAM = 'spl-token';
+const DIGITS = /^\d+$/;
+
+function signersOf(parsed: RpcTransaction): Set<string> {
+  return new Set(
+    (parsed.transaction.message.accountKeys ?? []).flatMap((key) =>
+      typeof key === 'object' && key.signer ? [key.pubkey] : [],
+    ),
+  );
+}
+
+interface TokenTransfer {
+  amount: bigint;
+  authority: string;
+  destination: string;
+}
+
+// The SPL Token transfer that an instruction is, when it is one. `transfer`
+// states a bare amount and `transferChecked` a tokenAmount. A transfer by a
+// multisig has no single authority, so it is not one here.
+function tokenTransferOf(instruction: RpcInstruction): TokenTransfer | undefined {
+  if (instruction.program !== SPL_TOKEN_PROGRAM) return undefined;
+  const { parsed } = instruction;
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  const { info, type } = parsed as { info?: unknown; type?: unknown };
+  if ((type !== 'transfer' && type !== 'transferChecked') || !info || typeof info !== 'object') {
+    return undefined;
+  }
+  const { amount, authority, destination, tokenAmount } = info as Record<string, unknown>;
+  const units =
+    type === 'transfer' ? amount : (tokenAmount as { amount?: unknown } | undefined)?.amount;
+  if (typeof units !== 'string' || !DIGITS.test(units)) return undefined;
+  if (typeof authority !== 'string' || typeof destination !== 'string') return undefined;
+  return { amount: BigInt(units), authority, destination };
+}
+
+// The wallet that signed the token transfer into the payee's account. This is
+// the one reading that walks instructions, and it only names the payer: the
+// amount, the mint and the payee still come from the balances. One signer must
+// have moved the whole amount, so a second sender, a transfer that nobody
+// signed and a part payment all name nobody.
+function transferSigner(
+  parsed: RpcTransaction,
+  mint: string,
+  payee: string,
+  units: bigint,
+): string | undefined {
+  const { meta } = parsed;
+  if (!meta) return undefined;
+  const keys = parsed.transaction.message.accountKeys ?? [];
+  const payeeAccounts = new Set<string>();
+  for (const balance of [...(meta.preTokenBalances ?? []), ...(meta.postTokenBalances ?? [])]) {
+    if (balance.mint !== mint || balance.owner !== payee) continue;
+    const key = balance.accountIndex === undefined ? undefined : keys[balance.accountIndex];
+    const address = typeof key === 'object' ? key.pubkey : key;
+    if (address) payeeAccounts.add(address);
+  }
+
+  const moved = new Map<string, bigint>();
+  const instructions = [
+    ...parsed.transaction.message.instructions,
+    ...(meta.innerInstructions ?? []).flatMap((group) => group.instructions),
+  ];
+  for (const instruction of instructions) {
+    const transfer = tokenTransferOf(instruction);
+    if (!transfer || !payeeAccounts.has(transfer.destination)) continue;
+    moved.set(transfer.authority, (moved.get(transfer.authority) ?? 0n) + transfer.amount);
+  }
+  const senders = [...moved];
+  const sender = senders[0];
+  if (senders.length !== 1 || !sender) return undefined;
+  const [authority, amount] = sender;
+  return amount === units && signersOf(parsed).has(authority) ? authority : undefined;
+}
+
 // A charge paid only with Bankroll Credits debits no account of the person:
 // the vault pays into the person's token account and the charge spends it in
 // the same transaction. The person is then the signer whose account for this
 // mint is in the transaction with no net change. Exactly one must match, so a
 // transaction that carries a second such account names nobody.
-function creditsPayer(parsed: RpcTransaction, deltas: Map<string, bigint>): string | undefined {
-  const signers = new Set(
-    (parsed.transaction.message.accountKeys ?? []).flatMap((key) =>
-      typeof key === 'object' && key.signer ? [key.pubkey] : [],
-    ),
-  );
+//
+// A person who never held this asset has no such account. Coinflow then opens
+// one for the length of the transaction and closes it again, so no balance
+// names the person, and the transfer into the payee's account does.
+function creditsPayer(
+  parsed: RpcTransaction,
+  deltas: Map<string, bigint>,
+  mint: string,
+  payee: string,
+  units: bigint,
+): string | undefined {
+  const signers = signersOf(parsed);
   const carriers = [...deltas].filter(([owner, delta]) => delta === 0n && signers.has(owner));
+  if (carriers.length === 0) return transferSigner(parsed, mint, payee, units);
   return carriers.length === 1 ? carriers[0]![0] : undefined;
 }
 
@@ -337,8 +420,8 @@ export async function confirmCharge(
   const payer =
     wallets.length === 1
       ? wallets[0]![0]
-      : wallets.length === 0 && paidWithCredits
-        ? creditsPayer(parsed, deltas)
+      : wallets.length === 0 && paidWithCredits && credits.length === 1 && credit
+        ? creditsPayer(parsed, deltas, mint, credit[0], credit[1])
         : undefined;
   if (credits.length !== 1 || !credit || !payer) {
     throw new ConfirmChargeError(
