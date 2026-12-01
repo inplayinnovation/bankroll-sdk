@@ -19,6 +19,12 @@ describe('SSR (no window)', () => {
     await expect(bankroll.session()).rejects.toMatchObject({ code: 'unavailable' });
   });
 
+  // A game module that starts motion at its top is also run by the server render.
+  it('motion.start() is unavailable and motion.stop() does nothing', async () => {
+    await expect(bankroll.motion.start(() => undefined)).resolves.toBe('unavailable');
+    expect(() => bankroll.motion.stop()).not.toThrow();
+  });
+
   it('playLink still works server-side', () => {
     expect(playLink('https://app.example')).toBe(
       `https://joinbankroll.com/play?url=${encodeURIComponent('https://app.example/')}`,

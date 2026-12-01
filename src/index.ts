@@ -12,8 +12,10 @@
 // passes each call to the simulator around the page (./bridge).
 import { installBridge } from './bridge';
 import { BANKROLL_TOKEN_HEADER } from './constants';
+import { startMotion, stopMotion, type MotionListener, type MotionStatus } from './motion';
 
 export { BANKROLL_TOKEN_HEADER };
+export type { MotionListener, MotionOrientation, MotionReading, MotionStatus, MotionVector } from './motion';
 
 // The lowest window.bankroll.version this SDK can talk to. Below it (or a
 // non-numeric version) the host is too old and the caller should prompt to
@@ -684,6 +686,47 @@ async function promptReview(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Motion
+// ---------------------------------------------------------------------------
+
+/**
+ * Read the phone's motion sensors, the accelerometer and the gyroscope, for a
+ * game the player steers by moving the phone.
+ *
+ *   const status = await bankroll.motion.start((reading) => {
+ *     tilt = reading.accelerationIncludingGravity?.x ?? 0;
+ *   });
+ *   if (status !== 'granted') showTouchControls();
+ *
+ * Your listener gets about 60 readings a second, with the same numbers on
+ * every phone: see MotionReading. The call resolves 'granted' once the first
+ * reading has come. It resolves 'denied' when the player or the phone
+ * refused, and 'unavailable' where no motion sensor answers, which is every
+ * computer. After those two nothing is left running, so give the player
+ * another way to play.
+ *
+ * On an iPhone the player is asked first, in a question the phone shows. In
+ * the Bankroll app you may call this at any moment. Call it from the
+ * player's tap all the same (your Play button): a Bankroll app from before
+ * this call, and a plain browser, can ask only then.
+ *
+ * While readings run, the Bankroll app keeps the screen on. One listener at
+ * a time: a second start() takes the place of the first. It never rejects.
+ */
+function motionStart(listener: MotionListener): Promise<MotionStatus> {
+  const host = status() === STATUS_READY ? window.bankroll : undefined;
+  return startMotion(listener, host, started());
+}
+
+/**
+ * Stop the readings that motion.start() began, and let the screen sleep
+ * again. Call it when the game ends. Harmless when nothing runs.
+ */
+function motionStop(): void {
+  stopMotion();
+}
+
+// ---------------------------------------------------------------------------
 // Public surface
 // ---------------------------------------------------------------------------
 
@@ -740,6 +783,7 @@ export const bankroll = {
   deposit,
   haptics,
   promptReview,
+  motion: { start: motionStart, stop: motionStop },
   canClose,
   close,
 };
@@ -837,6 +881,14 @@ declare global {
       // Leave the page for the Bankroll app; feature-detected. Resolves once
       // the host has taken the request.
       close?(): Promise<void>;
+      // Host version 7+: turn the phone's motion sensors on for the page, or
+      // off again; feature-detected. `start` asks the phone's permission with
+      // no tap, gives the page focus and keeps the screen on. It answers
+      // 'granted' or 'denied', and which phone this is ('ios' or 'android').
+      motion?(input: { action: 'start' | 'stop' }): Promise<{
+        permission?: string;
+        platform?: string;
+      } | void>;
     };
     // Legacy marker set by older Bankroll app builds — a presence-only signal
     // used to tell an out-of-date app apart from a standalone browser.
