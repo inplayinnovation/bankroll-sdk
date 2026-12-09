@@ -25,6 +25,7 @@ type BridgeShape = {
   deposit?: unknown;
   haptics?: unknown;
   promptReview?: unknown;
+  trackEvent?: unknown;
   close?: unknown;
 };
 
@@ -772,6 +773,49 @@ describe('promptReview', () => {
     setBridge({ version: '4', identity: vi.fn(), pay: vi.fn(), promptReview: promptReviewFn });
     const { bankroll } = await load();
     await expect(bankroll.promptReview()).resolves.toBeUndefined();
+  });
+});
+
+describe('trackEvent', () => {
+  it('resolves silently with no host or on an older host without trackEvent', async () => {
+    const { bankroll } = await load();
+    await expect(bankroll.trackEvent('round_start')).resolves.toBeUndefined();
+
+    setBridge({ version: '7', identity: vi.fn(), pay: vi.fn() });
+    const { bankroll: hosted } = await load();
+    await expect(hosted.trackEvent('round_start', { mode: 'practice' })).resolves.toBeUndefined();
+  });
+
+  it('normalizes names, filters finite primitive properties, and forwards to the host', async () => {
+    const trackEventFn = vi.fn().mockResolvedValue(undefined);
+    setBridge({ version: '8', identity: vi.fn(), pay: vi.fn(), trackEvent: trackEventFn });
+    const { bankroll } = await load();
+
+    await bankroll.trackEvent(' Round_End ', {
+      mode: 'cash',
+      outcome: 'win',
+      score: 42,
+      ignored: undefined,
+      nan: Number.NaN,
+      rematch: true,
+    });
+
+    expect(trackEventFn).toHaveBeenCalledWith({
+      name: 'round_end',
+      properties: { mode: 'cash', outcome: 'win', score: 42, rematch: true },
+    });
+  });
+
+  it('silently drops invalid event names and swallows host rejections', async () => {
+    const trackEventFn = vi.fn().mockRejectedValue(new Error('bridge down'));
+    setBridge({ version: '8', identity: vi.fn(), pay: vi.fn(), trackEvent: trackEventFn });
+    const { bankroll } = await load();
+
+    await expect(bankroll.trackEvent('bad event!')).resolves.toBeUndefined();
+    expect(trackEventFn).not.toHaveBeenCalled();
+
+    await expect(bankroll.trackEvent('practice_start')).resolves.toBeUndefined();
+    expect(trackEventFn).toHaveBeenCalledTimes(1);
   });
 });
 

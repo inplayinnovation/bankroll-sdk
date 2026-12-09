@@ -658,6 +658,12 @@ async function haptics(input?: HapticsInput): Promise<void> {
 // ---------------------------------------------------------------------------
 
 const PROMPT_REVIEW_METHOD = 'promptReview';
+const TRACK_EVENT_METHOD = 'trackEvent';
+const TRACK_EVENT_NAME_PATTERN = /^[a-z][a-z0-9_.-]{0,63}$/;
+const TRACK_EVENT_PROPS_MAX_BYTES = 2_048;
+
+export type GameplayEventValue = string | number | boolean | null;
+export type GameplayEventProperties = Record<string, GameplayEventValue | undefined>;
 
 /**
  * Ask the Bankroll host to show its thumbs up or down card now — at the moment
@@ -682,6 +688,52 @@ async function promptReview(): Promise<void> {
     await host.promptReview!();
   } catch {
     // A card that did not show is not an error worth surfacing.
+  }
+}
+
+/**
+ * Report a semantic gameplay moment to the Bankroll host (e.g.
+ * `practice_start`, `round_start`, `round_end`, `rematch`,
+ * `abandon_mid_round`, `tutorial_complete`).
+ *
+ * Fire-and-forget: resolves immediately and NEVER rejects. In a plain browser,
+ * under an older host without `trackEvent`, or on malformed input, it resolves
+ * silently without affecting gameplay.
+ */
+async function trackEvent(name: string, properties?: GameplayEventProperties): Promise<void> {
+  await started();
+  if (status() !== STATUS_READY) return;
+  const host = window.bankroll;
+  if (!host || typeof host[TRACK_EVENT_METHOD] !== 'function') return;
+  const normalized = typeof name === 'string' ? name.trim().toLowerCase() : '';
+  if (!TRACK_EVENT_NAME_PATTERN.test(normalized)) return;
+  let cleanProps: Record<string, GameplayEventValue> | undefined;
+  if (properties && typeof properties === 'object' && !Array.isArray(properties)) {
+    const filtered: Record<string, GameplayEventValue> = {};
+    for (const [key, value] of Object.entries(properties)) {
+      if (
+        value === null ||
+        typeof value === 'string' ||
+        typeof value === 'boolean' ||
+        (typeof value === 'number' && Number.isFinite(value))
+      ) {
+        filtered[key] = value;
+      }
+    }
+    try {
+      const serialized = JSON.stringify(filtered);
+      if (serialized.length <= TRACK_EVENT_PROPS_MAX_BYTES) cleanProps = filtered;
+    } catch {
+      // Ignore unserializable metadata rather than failing gameplay.
+    }
+  }
+  try {
+    await host.trackEvent!({
+      name: normalized,
+      ...(cleanProps && Object.keys(cleanProps).length > 0 ? { properties: cleanProps } : {}),
+    });
+  } catch {
+    // Telemetry must never interrupt gameplay.
   }
 }
 
@@ -783,6 +835,7 @@ export const bankroll = {
   deposit,
   haptics,
   promptReview,
+  trackEvent,
   motion: { start: motionStart, stop: motionStop },
   canClose,
   close,
@@ -878,6 +931,8 @@ declare global {
       // Ask for the host's thumbs card; feature-detected. Resolves with
       // nothing once the host has taken the request.
       promptReview?(): Promise<void>;
+      // Report a semantic gameplay event; feature-detected. Fire-and-forget.
+      trackEvent?(input: { name: string; properties?: Record<string, GameplayEventValue> }): Promise<void>;
       // Leave the page for the Bankroll app; feature-detected. Resolves once
       // the host has taken the request.
       close?(): Promise<void>;

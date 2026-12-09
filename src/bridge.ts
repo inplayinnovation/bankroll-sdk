@@ -76,6 +76,7 @@ export const HOST_FEATURES = {
   requestAmount: 'bankroll:requestAmount',
   quote: 'bankroll:quote',
   promptReview: 'bankroll:promptReview',
+  trackEvent: 'bankroll:trackEvent',
 } as const;
 export type HostMethod = keyof typeof HOST_FEATURES;
 
@@ -244,6 +245,7 @@ export function installBridge(page: BridgePage | undefined = typeof window === '
     requestAmount: call(HOST_FEATURES.requestAmount),
     quote: call(HOST_FEATURES.quote),
     promptReview: call(HOST_FEATURES.promptReview),
+    trackEvent: call(HOST_FEATURES.trackEvent),
     // A call the SDK refused before it asked, one made before init(): the
     // simulator hears of it as a call that failed, so it shows where the
     // call would have.

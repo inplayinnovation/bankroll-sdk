@@ -429,6 +429,7 @@ export function mockHostScript(options: MockHostOptions): string {
     deposit: async () => undefined,
     haptics: async () => undefined,
     promptReview: async () => undefined,
+    trackEvent: async () => undefined,
     quote: async () => undefined,
     requestAmount: async () => ({ status: 'dismissed' }),
   };
