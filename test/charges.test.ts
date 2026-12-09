@@ -602,10 +602,33 @@ describe('confirmCharge', () => {
     it('retries while the transaction is not yet visible to the queried node', async () => {
       const server = await serve([rpcResult(null), rpcResult(paymentTx())]);
 
+      const startedAt = Date.now();
       const payment = await confirmCharge(SIGNATURE);
+      const elapsedMs = Date.now() - startedAt;
 
       expect(payment.amountCents).toBe(500);
       expect(server.hits).toBe(2);
+      // First retry fires quickly (~250ms) rather than sleeping a flat 1.5s.
+      expect(elapsedMs).toBeLessThan(1_000);
+    });
+
+    it('backs off progressively across consecutive misses before confirming', async () => {
+      const server = await serve([
+        rpcResult(null),
+        rpcResult(null),
+        rpcResult(null),
+        rpcResult(paymentTx()),
+      ]);
+
+      const startedAt = Date.now();
+      const payment = await confirmCharge(SIGNATURE);
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(payment.amountCents).toBe(500);
+      expect(server.hits).toBe(4);
+      // 250 + 400 + 600 = 1250ms total across 3 retries (vs 4500ms at flat 1500ms).
+      expect(elapsedMs).toBeGreaterThanOrEqual(1_150);
+      expect(elapsedMs).toBeLessThan(2_500);
     });
 
     it('throws not_found once the deadline passes', async () => {

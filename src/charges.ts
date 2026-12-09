@@ -36,12 +36,13 @@ export const CREDITS_VAULT = 'G5XzJctzwbEpLLwQ6TD6LpWN4YEYoNTGbDi63EKJbmjx';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 // A payment the user just watched settle can be missing from the queried
-// node's transaction index for a few seconds — "confirmed" is a push from the
-// node that confirmed it, while getTransaction reads the index of whichever
-// node answers, which lags ingestion. "Not found" therefore means "not visible
-// yet" until the deadline passes. Transient RPC failures (rate limits, blips)
-// are retried on the same schedule.
-const POLL_INTERVAL_MS = 1_500;
+// node's transaction index for a few hundred milliseconds — "confirmed" is a
+// push from the node that confirmed it, while getTransaction reads the index
+// of whichever node answers, which lags ingestion. "Not found" therefore means
+// "not visible yet" until the deadline passes. Poll quickly at first so a
+// slight index lag doesn't stall gameplay for 1.5s, then back off to 1.5s for
+// sustained RPC blips or slow ingestion.
+const POLL_INTERVALS_MS = [250, 400, 600, 1_000, 1_500] as const;
 // Each RPC attempt gets at least this much time even when the deadline is
 // nearly spent, so a tight timeout can't strangle the one request it makes.
 const MIN_ATTEMPT_TIMEOUT_MS = 1_000;
@@ -367,6 +368,7 @@ export async function confirmCharge(
   const deadline = Date.now() + (options?.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   let parsed: RpcTransaction | null = null;
   let lastRpcError: ConfirmChargeError | null = null;
+  let attempt = 0;
   while (!parsed) {
     const attemptTimeoutMs = Math.max(deadline - Date.now(), MIN_ATTEMPT_TIMEOUT_MS);
     try {
@@ -384,7 +386,9 @@ export async function confirmCharge(
         new ConfirmChargeError('not_found', `transaction ${tx} not found before the deadline`)
       );
     }
-    await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_INTERVAL_MS, remaining)));
+    const intervalMs = POLL_INTERVALS_MS[Math.min(attempt, POLL_INTERVALS_MS.length - 1)]!;
+    attempt += 1;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(intervalMs, remaining)));
   }
 
   if (parsed.meta?.err) {
