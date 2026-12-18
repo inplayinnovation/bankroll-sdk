@@ -25,6 +25,7 @@ type BridgeShape = {
   deposit?: unknown;
   haptics?: unknown;
   promptReview?: unknown;
+  showResult?: unknown;
   trackEvent?: unknown;
   close?: unknown;
 };
@@ -765,6 +766,36 @@ describe('close', () => {
     setBridge({ version: '5', identity: vi.fn(), pay: vi.fn(), close: closeFn });
     const { bankroll } = await load();
     await expect(bankroll.close()).resolves.toBe(false);
+  });
+});
+
+describe('showResult', () => {
+  it('only sends a round ID and requires an explicit acknowledgement', async () => {
+    const showResult = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+      .mockResolvedValueOnce({ paid: true }).mockRejectedValueOnce(new Error('bridge down'));
+    setBridge({ version: '7', identity: vi.fn(), pay: vi.fn(), showResult });
+    const { bankroll } = await load();
+    await expect(bankroll.showResult('round-1')).resolves.toBe(true);
+    expect(showResult).toHaveBeenCalledWith({ roundId: 'round-1' });
+    for (const round of ['2', '3', '4']) {
+      await expect(bankroll.showResult(round)).resolves.toBe(false);
+    }
+  });
+
+  it('leaves the app in control off-host and on older hosts', async () => {
+    await expect((await load()).bankroll.showResult('round')).resolves.toBe(false);
+    setBridge({ version: '5', identity: vi.fn(), pay: vi.fn() });
+    await expect((await load()).bankroll.showResult('round')).resolves.toBe(false);
+  });
+
+  it('rejects empty IDs and objects before reaching the host', async () => {
+    const showResult = vi.fn();
+    setBridge({ version: '7', identity: vi.fn(), pay: vi.fn(), showResult });
+    const { bankroll } = await load();
+    for (const value of ['', ' ', ' round', { roundId: 'a', paid: true }]) {
+      await expect(bankroll.showResult(value as string)).rejects.toThrow(TypeError);
+    }
+    expect(showResult).not.toHaveBeenCalled();
   });
 });
 

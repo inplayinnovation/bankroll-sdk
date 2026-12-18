@@ -842,6 +842,25 @@ async function close(): Promise<boolean> {
   }
 }
 
+/**
+ * Ask the host for this player's official round receipt. The host resolves
+ * the caller's app and the current player. A game can only pass a round ID.
+ * True means the host accepted the request, never that a payment arrived.
+ * Keep a fallback to the game's history for hosts without the sheet.
+ */
+async function showResult(roundId: string): Promise<boolean> {
+  if (typeof roundId !== 'string' || !roundId.trim() || roundId !== roundId.trim()) {
+    throw new TypeError('showResult requires a round ID');
+  }
+  await started();
+  if (status() !== STATUS_READY || typeof window.bankroll?.showResult !== 'function') return false;
+  try {
+    return (await window.bankroll.showResult({ roundId })) === true;
+  } catch {
+    return false;
+  }
+}
+
 export const bankroll = {
   init,
   status,
@@ -853,6 +872,7 @@ export const bankroll = {
   deposit,
   haptics,
   promptReview,
+  showResult,
   trackEvent,
   motion: { start: motionStart, stop: motionStop },
   canClose,
@@ -949,6 +969,7 @@ declare global {
       // Ask for the host's thumbs card; feature-detected. Resolves with
       // nothing once the host has taken the request.
       promptReview?(): Promise<void>;
+      showResult?(input: { roundId: string }): Promise<boolean>;
       // Report a semantic gameplay event; feature-detected. Fire-and-forget.
       trackEvent?(input: { name: string; properties?: Record<string, GameplayEventValue> }): Promise<void>;
       // Leave the page for the Bankroll app; feature-detected. Resolves once

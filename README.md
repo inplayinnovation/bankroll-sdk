@@ -24,6 +24,13 @@ still running waits for it. An app that never calls it is started by its first
 other call (from 0.33.0 to 0.35.0 that call rejected with `not_initialized`).
 Call it at load all the same: a simulator then hears of the page at once.
 
+For a paid round, `await bankroll.showResult(roundId)` asks a compatible
+Bankroll host to open the signed-in player's result sheet. Only pass the
+app's round ID. The host verifies access and retrieves the official result.
+A true response means it accepted the request. Check the receipt for payment
+status. On false, keep the game's normal history available. A missing host,
+an older client or a failed bridge request all return false.
+
 ```ts
 import { verifyToken, confirmCharge, pay } from '@joinbankroll/sdk/server'
 
