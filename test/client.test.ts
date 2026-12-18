@@ -585,6 +585,26 @@ describe('pay bridge-rejection mapping', () => {
     expect(await payCodeFor('charge_expired')).toBe('charge_expired');
   });
 
+  it('payment_failed with its step', async () => {
+    const payMock = vi.fn().mockRejectedValue(new Error('payment_failed (step: confirm)'));
+    setBridge({ version: '1', identity: vi.fn(), pay: payMock });
+    const { bankroll, BankrollError } = await load();
+    const error = (await bankroll.charge({ amountCents: 100 }).catch((e: unknown) => e)) as InstanceType<
+      typeof BankrollError
+    >;
+    expect(error.code).toBe('payment_failed');
+    expect(error.step).toBe('confirm');
+    expect(error.message).toBe('payment_failed (step: confirm)');
+  });
+
+  it('payment_failed with no step', async () => {
+    expect(await payCodeFor('payment_failed')).toBe('payment_failed');
+  });
+
+  it('an unknown step is not payment_failed', async () => {
+    expect(await payCodeFor('payment_failed (step: teleport)')).toBe('unknown');
+  });
+
   it('exact "pay requires a positive whole-cent amount" → invalid_amount', async () => {
     expect(await payCodeFor('pay requires a positive whole-cent amount')).toBe('invalid_amount');
   });

@@ -104,6 +104,11 @@ const CODE_CAPABILITY_NOT_REGISTERED = 'capability_not_registered';
 const CODE_MANIFEST_ERROR = 'manifest_error';
 const CODE_IDEMPOTENCY_CONFLICT = 'idempotency_conflict';
 const CODE_PAYMENT_DENIED = 'payment_denied';
+// The charge failed for a reason that is not the player's choice. `step` says
+// where it stopped; at 'confirm' the transfer was sent and may still land, so
+// check the charge (confirmCharge, or a retry with the same idempotencyKey)
+// before telling the player that nothing moved.
+const CODE_PAYMENT_FAILED = 'payment_failed';
 const CODE_CHARGE_EXPIRED = 'charge_expired';
 // The SDK gave this code from 0.33.0 to 0.35.0, to a call made before init().
 // It gives it no more. It stays in the union, so an app that names it in a
@@ -130,18 +135,26 @@ export type BankrollErrorCode =
   | typeof CODE_MANIFEST_ERROR
   | typeof CODE_IDEMPOTENCY_CONFLICT
   | typeof CODE_PAYMENT_DENIED
+  | typeof CODE_PAYMENT_FAILED
   | typeof CODE_CHARGE_EXPIRED
   | typeof CODE_NOT_INITIALIZED
   | ReservedErrorCode
   | typeof CODE_UNKNOWN;
 
+// Where a charge stopped, on a `payment_failed`.
+export type PaymentStep = 'prepare' | 'build' | 'sponsor' | 'sign' | 'record' | 'send' | 'confirm';
+
 export class BankrollError extends Error {
   readonly code: BankrollErrorCode;
+  // Set on `payment_failed` when the host named the step (the Bankroll app
+  // from its update of 2026-12-18).
+  readonly step?: PaymentStep;
 
-  constructor(code: BankrollErrorCode, message: string) {
+  constructor(code: BankrollErrorCode, message: string, step?: PaymentStep) {
     super(message);
     this.name = 'BankrollError';
     this.code = code;
+    if (step) this.step = step;
   }
 }
 
@@ -166,6 +179,9 @@ const WIRE_INSUFFICIENT_FUNDS = 'insufficient_funds';
 const WIRE_INVALID_AMOUNT = 'pay requires a positive whole-cent amount';
 const WIRE_IDEMPOTENCY_CONFLICT = 'idempotency_conflict';
 const WIRE_PAYMENT_DENIED = 'payment_denied';
+// The host appends the step: "payment_failed (step: send)".
+const WIRE_PAYMENT_FAILED = 'payment_failed';
+const WIRE_PAYMENT_STEP = /^payment_failed \(step: (prepare|build|sponsor|sign|record|send|confirm)\)$/;
 const WIRE_CHARGE_EXPIRED = 'charge_expired';
 const WIRE_NOT_REGISTERED_MARKER = ' is not registered for ';
 const WIRE_MANIFEST_MARKER = 'Bankroll manifest';
@@ -177,6 +193,7 @@ function mapReasonToCode(message: string): BankrollErrorCode {
   if (message === WIRE_INVALID_AMOUNT) return CODE_INVALID_AMOUNT;
   if (message === WIRE_IDEMPOTENCY_CONFLICT) return CODE_IDEMPOTENCY_CONFLICT;
   if (message === WIRE_PAYMENT_DENIED) return CODE_PAYMENT_DENIED;
+  if (message === WIRE_PAYMENT_FAILED || WIRE_PAYMENT_STEP.test(message)) return CODE_PAYMENT_FAILED;
   if (message === WIRE_CHARGE_EXPIRED) return CODE_CHARGE_EXPIRED;
   if (message.includes(WIRE_NOT_REGISTERED_MARKER)) return CODE_CAPABILITY_NOT_REGISTERED;
   if (message.includes(WIRE_MANIFEST_MARKER)) return CODE_MANIFEST_ERROR;
@@ -189,7 +206,8 @@ function mapReasonToCode(message: string): BankrollErrorCode {
 // We normalise the code but preserve the original message on every code.
 function mapBridgeError(error: unknown): BankrollError {
   const message = error instanceof Error ? error.message : String(error);
-  return new BankrollError(mapReasonToCode(message), message);
+  const step = WIRE_PAYMENT_STEP.exec(message)?.[1] as PaymentStep | undefined;
+  return new BankrollError(mapReasonToCode(message), message, step);
 }
 
 // ---------------------------------------------------------------------------
