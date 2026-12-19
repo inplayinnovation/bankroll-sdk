@@ -81,6 +81,51 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('signed matchmaking notices', () => {
+  const notice = {
+    type: 'matchmaking.payout_requested', obligationId: '25572b72-6679-443d-b5d4-ad76880a61cd', revision: 1,
+  };
+  const body = JSON.stringify(notice);
+
+  it('routes only the signed lookup key and lets the app deduplicate it across deliveries', async () => {
+    const onPayoutRequested = vi.fn();
+    const callbacks = handlers();
+    const route = bankrollWebhook({ ...callbacks, onPayoutRequested });
+    expect((await route(signed(body))).status).toBe(200);
+    expect((await route(signed(body))).status).toBe(200);
+    expect(onPayoutRequested.mock.calls).toEqual([[notice], [notice]]);
+    expect(callbacks.onConfirmed).not.toHaveBeenCalled();
+    expect(callbacks.onExpired).not.toHaveBeenCalled();
+    expect(callbacks.onFired).not.toHaveBeenCalled();
+  });
+
+  it('rejects wrong keys, old notices and unsigned mocks', async () => {
+    const onPayoutRequested = vi.fn();
+    const route = bankrollWebhook({ ...handlers(), onPayoutRequested });
+    vi.stubEnv('BANKROLL_MOCK', '1');
+    for (const request of [unsigned(body), signed(body, { secret: 'whsec_b3RoZXI=' }), signed(body, { timestamp: 1 })]) {
+      expect((await route(request)).status).toBe(401);
+    }
+    expect(onPayoutRequested).not.toHaveBeenCalled();
+  });
+
+  it('does not accept transfer parameters, changed revisions or invalid identifiers', async () => {
+    const onPayoutRequested = vi.fn();
+    const route = bankrollWebhook({ ...handlers(), onPayoutRequested });
+    for (const patch of [{ revision: 2 }, { revision: '1' }, { obligationId: '' }, { obligationId: '../other' },
+      { wallet: PAYEE }, { amountCents: 99 }, { meta: { recipient: PAYEE } }]) {
+      expect((await route(signed(JSON.stringify({ ...notice, ...patch })))).status).toBe(400);
+    }
+    expect(onPayoutRequested).not.toHaveBeenCalled();
+  });
+
+  it('does not acknowledge a missing handler or a failed write', async () => {
+    expect((await bankrollWebhook(handlers())(signed(body))).status).toBe(503);
+    const route = bankrollWebhook({ ...handlers(), onPayoutRequested: async () => { throw new Error('offline'); } });
+    await expect(route(signed(body))).rejects.toThrow('offline');
+  });
+});
+
 describe('referenceWebhook', () => {
   it('verifies the signature and hands each event to its handler', async () => {
     const handled = handlers();

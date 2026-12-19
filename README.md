@@ -116,6 +116,20 @@ Helpers: [Next.js](https://docs.joinbankroll.com/build/next) ·
 **[Changelog →](https://docs.joinbankroll.com/build/changelog)** — what landed in
 which version, and every breaking change.
 
+## Liquid payout notices
+
+The optional `onPayoutRequested` handler on `bankrollWebhook` receives a
+signed `matchmaking.payout_requested` notice with an `obligationId` and
+`revision`. The trial uses revision 1. The handler must store the notice
+once per obligation and revision before acknowledging it. Deliveries may
+repeat. A missing handler returns 503. Unsigned notices are rejected even
+in mock mode.
+
+Use the app's authenticated record to verify the original charge,
+committed result, beneficiary, mint, treasury and amounts before paying.
+Webhook delivery alone never establishes a payment or authorizes a send.
+The SDK does not enroll an app or move funds when it receives a notice.
+
 ## Package
 
 The split is load-bearing: server-only code never reaches the browser, and every
