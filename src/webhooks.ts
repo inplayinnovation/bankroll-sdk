@@ -28,6 +28,7 @@ const BODY_LIMIT_BYTES = 64 * 1024;
 export const REFERENCE_CONFIRMED = 'reference.confirmed';
 export const REFERENCE_EXPIRED = 'reference.expired';
 export const TIMER_FIRED = 'timer.fired';
+export const MATCHMAKING_PAYOUT_REQUESTED = 'matchmaking.payout_requested';
 
 export interface ReferenceConfirmed {
   type: typeof REFERENCE_CONFIRMED;
@@ -57,13 +58,22 @@ export interface TimerFired {
   at: string;
 }
 
-export type AppEvent = ReferenceEvent | TimerFired;
+/** A lookup key for the funding app. Never contains transfer parameters. */
+export interface MatchmakingPayoutRequested {
+  type: typeof MATCHMAKING_PAYOUT_REQUESTED;
+  obligationId: string;
+  revision: 1;
+}
+
+export type AppEvent = ReferenceEvent | TimerFired | MatchmakingPayoutRequested;
 
 export interface BankrollWebhookHandlers {
   onConfirmed(event: ReferenceConfirmed): Promise<void> | void;
   onExpired(event: ReferenceExpired): Promise<void> | void;
   /** A timer fired. Optional: an app that sets no timers has nothing to hear. */
   onFired?(event: TimerFired): Promise<void> | void;
+  /** Store the notice idempotently. Fetch and verify the obligation separately. */
+  onPayoutRequested?(event: MatchmakingPayoutRequested): Promise<void> | void;
   /** The endpoint secret Bankroll handed you at signing; defaults to BANKROLL_WEBHOOK_SECRET. */
   secret?: string;
 }
@@ -107,6 +117,12 @@ function parseEvent(body: string): AppEvent | null {
     return null;
   }
   if (!record(value)) return null;
+  if (value.type === MATCHMAKING_PAYOUT_REQUESTED) {
+    if (Object.keys(value).length !== 3 || value.revision !== 1 ||
+      typeof value.obligationId !== 'string' ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.obligationId)) return null;
+    return { type: MATCHMAKING_PAYOUT_REQUESTED, obligationId: value.obligationId, revision: 1 };
+  }
   // Under the mock the deliveries carry no meta: the reference or the id does.
   const meta: Json | undefined = 'meta' in value ? (value.meta as Json) : undefined;
   if (value.type === TIMER_FIRED) {
@@ -157,7 +173,12 @@ export function bankrollWebhook(handlers: BankrollWebhookHandlers): (request: Re
     }
     const event = parseEvent(body);
     if (!event) return Response.json({ error: 'invalid_event' }, { status: 400 });
-    if (event.type === TIMER_FIRED) {
+    if (event.type === MATCHMAKING_PAYOUT_REQUESTED) {
+      // An unsigned local reference mock must never dispatch a payout.
+      if (verdict !== 'signed') return Response.json({ error: 'invalid_signature' }, { status: 401 });
+      if (!handlers.onPayoutRequested) return Response.json({ error: 'payout_handler_unavailable' }, { status: 503 });
+      await handlers.onPayoutRequested(event);
+    } else if (event.type === TIMER_FIRED) {
       await handlers.onFired?.(event);
     } else if (event.type === REFERENCE_CONFIRMED) {
       await handlers.onConfirmed(event);
